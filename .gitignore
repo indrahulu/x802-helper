@@ -18,6 +18,13 @@ build/
 # Environment variables
 .env
 
+# Encrypted config (per-office, tidak masuk repo)
+config.enc
+
+# Modul enkripsi berisi kunci rahasia (tidak masuk repo)
+# Gunakan config_crypto.example.py sebagai template
+config_crypto.py
+
 # IDE
 .vscode/
 .idea/

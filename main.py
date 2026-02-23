@@ -2,24 +2,26 @@ import argparse
 import os
 import sys
 
-from dotenv import load_dotenv
+from config_crypto import load_config
 
 from soap.operations import get_all_users, set_date, get_date, get_user_template, get_user_info, get_att_log
 
-load_dotenv()
+load_config()
 
 
 def get_config() -> dict:
     """Baca konfigurasi mesin dari environment variables."""
     url = os.getenv("MACHINE_URL")
-    com_key = os.getenv("MACHINE_COMKEY", "0")
-    pin = os.getenv("MACHINE_PIN", "1")
+    com_key = os.getenv("MACHINE_COMKEY")
 
     if not url:
-        print("ERROR: MACHINE_URL belum diatur. Salin .env.example ke .env dan isi nilainya.")
+        print("ERROR: MACHINE_URL belum diatur di file config.enc.")
+        sys.exit(1)
+    if not com_key:
+        print("ERROR: MACHINE_COMKEY belum diatur di file config.enc.")
         sys.exit(1)
 
-    return {"url": url, "com_key": com_key, "pin": pin}
+    return {"url": url, "com_key": com_key}
 
 
 def cmd_get_users(config: dict, debug: bool = False) -> None:
@@ -247,10 +249,10 @@ def send_att_log(config: dict, session=None, debug: bool = False) -> None:
     serial_number = os.getenv("SERIAL_NUMBER")
 
     if not target_url:
-        print("ERROR: TARGET_URL belum diatur di file .env.")
+        print("ERROR: TARGET_URL belum diatur di file config.enc.")
         sys.exit(1)
     if not serial_number:
-        print("ERROR: SERIAL_NUMBER belum diatur di file .env.")
+        print("ERROR: SERIAL_NUMBER belum diatur di file config.enc.")
         sys.exit(1)
 
     print("Mengambil ATTLOG dari mesin ...")

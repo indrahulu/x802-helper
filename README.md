@@ -6,26 +6,52 @@ CLI sederhana berbasis Python untuk berkomunikasi dengan mesin absensi via SOAP 
 
 ## Konfigurasi
 
-Salin `.env.example` ke `.env`, lalu isi sesuai kondisi jaringan:
+Konfigurasi aplikasi disimpan dalam file `config.enc` — file terenkripsi yang tidak bisa dibaca sebagai teks biasa. Lihat bagian [Distribusi ke Kantor](#distribusi-ke-kantor) untuk cara membuatnya.
 
-```env
-# URL endpoint SOAP mesin (wajib)
-MACHINE_URL=http://192.168.1.201/<endpoint>
+### Variabel konfigurasi
 
-# Communication key / password mesin (default: 0)
-MACHINE_COMKEY=0
+| Variabel | Wajib | Default | Keterangan |
+|---|---|---|---|
+| `MACHINE_URL` | Ya | — | URL endpoint SOAP mesin, contoh: `http://192.168.1.201/endpoint` |
+| `MACHINE_COMKEY` | Ya | — | Communication key / password mesin |
+| `TARGET_URL` | Untuk `send-attlog` | — | URL server tujuan pengiriman ATTLOG |
+| `SERIAL_NUMBER` | Untuk `send-attlog` | — | Serial number mesin (dikirim sebagai parameter `?SN=`) |
 
-# URL server tujuan pengiriman ATTLOG (untuk perintah send-attlog)
-TARGET_URL=https://example.com/
+### Setup awal (developer)
 
-# Serial number mesin (dikirim sebagai parameter SN)
-SERIAL_NUMBER=ABC123456
+**1. Buat `config_crypto.py` dari template:**
+```bash
+copy config_crypto.example.py config_crypto.py
 ```
 
-Install dependensi:
+**2. Generate kunci enkripsi baru:**
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key())"
+```
+Tempel hasil kunci ke baris `FERNET_KEY` di `config_crypto.py`.
 
+> **Simpan kunci ini di tempat aman** (misalnya password manager). Semua `config.enc` yang sudah didistribusikan harus dibuat ulang jika kunci berubah.
+
+**3. Install dependensi:**
 ```bash
 pip install -r requirements.txt
+```
+
+**4. Buat `config.enc` untuk development:**
+```bash
+python config_gen.py
+```
+
+### Fallback mode development
+
+Jika `config.enc` tidak ditemukan dan aplikasi berjalan sebagai script Python biasa (bukan `.exe`), aplikasi akan otomatis fallback ke file `.env` di direktori yang sama. Ini memudahkan pengembangan tanpa perlu membuat `config.enc` setiap saat.
+
+```env
+# .env (hanya untuk development)
+MACHINE_URL=http://192.168.1.201/endpoint
+MACHINE_COMKEY=your_comm_key
+TARGET_URL=https://example.com/
+SERIAL_NUMBER=ABC123456
 ```
 
 ---
@@ -64,6 +90,32 @@ python main.py send-attlog --debug
 # Ambil fingerprint semua jari untuk PIN 5
 python main.py get-template --pin 5
 ```
+
+---
+
+## Distribusi ke Kantor
+
+Aplikasi didistribusikan ke kantor dalam bentuk `main.exe` + `config.enc`. User kantor hanya menerima kedua file ini — tidak mendapat source code maupun kunci enkripsi.
+
+### Membuat `config.enc` untuk satu kantor
+
+Jalankan tool admin berikut (tidak ikut didistribusikan ke kantor):
+
+```bash
+python config_gen.py --output kantor_A.enc
+```
+
+Tool akan meminta pengisian variabel secara interaktif, lalu mengenkripsi dan menyimpan hasilnya. Kirim file tersebut ke kantor yang sesuai dengan nama `config.enc`.
+
+### Kompilasi ke `.exe`
+
+```bash
+pip install pyinstaller
+pyinstaller --onefile main.py       # → dist/main.exe  (didistribusikan ke kantor)
+pyinstaller --onefile config_gen.py # → dist/config_gen.exe  (dipegang admin)
+```
+
+Letakkan `config.enc` di folder yang sama dengan `main.exe`. Jika `config.enc` tidak ditemukan, aplikasi akan berhenti dengan pesan error.
 
 ---
 
