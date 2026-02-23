@@ -10,6 +10,7 @@ Penggunaan:
 """
 
 import argparse
+import ipaddress
 import os
 import sys
 
@@ -17,8 +18,14 @@ from config_crypto import encrypt_config
 
 VARIABLES = [
     {
-        "key": "MACHINE_URL",
-        "prompt": "URL endpoint mesin absensi (contoh: http://192.168.1.201/endpoint)",
+        "key": "NAMA_OPD",
+        "prompt": "Nama OPD / kantor (contoh: Dinas Kesehatan Kota Gunungsitoli)",
+        "required": True,
+        "default": None,
+    },
+    {
+        "key": "MACHINE_IP",
+        "prompt": "IP address mesin absensi (contoh: 192.168.1.201)",
         "required": True,
         "default": None,
     },
@@ -39,6 +46,24 @@ VARIABLES = [
         "prompt": "Serial number mesin",
         "required": False,
         "default": "",
+    },
+    {
+        "key": "TIME_SYNC_INTERVAL",
+        "prompt": "Interval sinkronisasi jam otomatis (dalam detik)",
+        "required": False,
+        "default": "10",
+    },
+    {
+        "key": "NTP_SERVER",
+        "prompt": "NTP server untuk sinkronisasi waktu (contoh: pool.ntp.org, atau NTP internal)",
+        "required": False,
+        "default": "pool.ntp.org",
+    },
+    {
+        "key": "TIMEZONE",
+        "prompt": "Timezone lokasi mesin (contoh: Asia/Jakarta, Asia/Makassar, Asia/Jayapura)",
+        "required": False,
+        "default": "Asia/Jakarta",
     },
 ]
 
@@ -70,6 +95,13 @@ def prompt_config() -> dict:
                     value = default
                 elif required:
                     print(f"  ✗ {key} wajib diisi.\n")
+                    continue
+            # Validasi khusus untuk MACHINE_IP
+            if key == "MACHINE_IP" and value:
+                try:
+                    ipaddress.ip_address(value)
+                except ValueError:
+                    print(f"  ✗ '{value}' bukan IP address yang valid. Masukkan hanya IP, contoh: 192.168.1.201\n")
                     continue
             config[key] = value
             break
