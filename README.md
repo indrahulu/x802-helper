@@ -1,6 +1,6 @@
 # x802-helper
 
-CLI Python untuk berkomunikasi dengan mesin absensi ZKTeco via SOAP API. Mesin menggunakan raw XML di atas HTTP — bukan SOAP envelope standar.
+CLI Python untuk berkomunikasi dengan mesin absensi via SOAP API. Mesin menggunakan raw XML di atas HTTP — bukan SOAP envelope standar.
 
 Didistribusikan ke kantor sebagai `main.exe` + `config.enc`. Source code dan kunci enkripsi tidak dibagikan ke end user.
 
@@ -13,12 +13,20 @@ Didistribusikan ke kantor sebagai `main.exe` + `config.enc`. Source code dan kun
 | `requests` | HTTP client untuk SOAP call dan POST ATTLOG |
 | `python-dotenv` | Fallback `.env` di mode development |
 | `cryptography` | Enkripsi Fernet untuk `config.enc` |
+| `ntplib` | Sinkronisasi waktu via NTP |
+| `pytz` | Konversi timezone untuk waktu NTP |
 
 ---
 
 ## Setup (Developer)
 
-**1. Siapkan modul kunci enkripsi:**
+**1. Siapkan virtual env dan dependensi:**
+```bash
+python -m venv .\venv
+pip install -r requirements.txt
+```
+
+**2. Siapkan modul kunci enkripsi:**
 ```bash
 copy config_crypto.example.py config_crypto.py
 ```
@@ -26,16 +34,11 @@ Generate kunci baru dan isi ke `FERNET_KEY` di `config_crypto.py`:
 ```bash
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key())"
 ```
-> `config_crypto.py` di-gitignore. Simpan kunci di tempat aman — semua `config.enc` yang sudah didistribusikan harus dibuat ulang jika kunci berubah.
-
-**2. Install dependensi:**
-```bash
-pip install -r requirements.txt
-```
+> Copy hasilnya, lalu paste di `config_crypto.py` baris ke-26. Simpan kunci di tempat aman, semua `config.enc` yang sudah didistribusikan harus dicompile ulang jika kunci berubah.
 
 **3. Siapkan konfigurasi dev:**
 
-Opsi A — buat `.env` di direktori yang sama:
+Opsi A (untuk dev) — buat `.env` di direktori yang sama:
 ```env
 NAMA_OPD=Nama Kantor
 MACHINE_IP=192.168.1.201
@@ -43,14 +46,16 @@ MACHINE_COMKEY=your_comm_key
 TARGET_URL=https://example.com/
 SERIAL_NUMBER=ABC123456
 TIME_SYNC_INTERVAL=10
+NTP_SERVER=pool.ntp.org
+TIMEZONE=Asia/Jakarta
 ```
 
-Opsi B — generate `config.enc` via `config_gen.py`:
+Opsi B (untuk production) — generate `config.enc` via `config_gen.py`:
 ```bash
 python config_gen.py
 ```
 
-Jika `config.enc` tidak ditemukan dan berjalan sebagai script (bukan `.exe`), aplikasi otomatis fallback ke `.env`.
+Jika `config.enc` tidak ditemukan dan berjalan sebagai dev (bukan dijalankan dari `.exe`), aplikasi otomatis fallback ke `.env`.
 
 ---
 
@@ -64,6 +69,8 @@ Jika `config.enc` tidak ditemukan dan berjalan sebagai script (bukan `.exe`), ap
 | `TARGET_URL` | Untuk `send-attlog` | `""` | URL tujuan POST ATTLOG |
 | `SERIAL_NUMBER` | Untuk `send-attlog` | `""` | Serial number mesin (dikirim sebagai `?SN=`) |
 | `TIME_SYNC_INTERVAL` | Tidak | `10` | Interval (detik) loop sinkronisasi waktu di menu interaktif |
+| `NTP_SERVER` | Tidak | `pool.ntp.org` | NTP server untuk pengambilan waktu resmi |
+| `TIMEZONE` | Tidak | `Asia/Jakarta` | Timezone lokasi mesin (format pytz, misal `Asia/Makassar`) |
 
 `MACHINE_IP` bisa di-override tanpa mengubah `config.enc` dengan membuat file `ip-address.txt` berisi satu baris IP di direktori yang sama dengan executable. Berguna saat IP mesin berubah tanpa harus membuat ulang `config.enc`.
 
@@ -82,8 +89,8 @@ python main.py <perintah> [opsi]
 | `get-users` | Tampilkan semua pengguna terdaftar di mesin |
 | `get-user --pin <PIN>` | Tampilkan informasi satu pengguna |
 | `get-time` | Baca waktu saat ini dari mesin |
-| `set-time --datetime 'YYYY-MM-DD HH:MM:SS'` | Atur waktu mesin ke waktu tertentu |
-| `sync-time [--datetime ...]` | Sinkronkan waktu mesin ke waktu PC (atau waktu yang ditentukan) |
+| `set-time` | Atur waktu mesin ke waktu resmi dari NTP server |
+| `sync-time` | Sinkronkan waktu mesin ke waktu resmi dari NTP server |
 | `get-attlog [--pin <PIN>]` | Ambil log absensi (semua atau per-PIN) |
 | `send-attlog` | Ambil ATTLOG lalu POST ke `TARGET_URL` |
 | `get-template --pin <PIN> [--finger-id 0-9]` | Ambil fingerprint template pengguna |
@@ -124,7 +131,7 @@ Kantor hanya menerima dua file: `main.exe` + `config.enc`.
 ```bash
 python config_gen.py --output kantor_A.enc
 ```
-Tool akan meminta pengisian variabel secara interaktif. Kirim file hasil rename ke `config.enc`.
+Tool akan meminta pengisian variabel secara interaktif. Kirim file hasil dan rename ke `config.enc`.
 
 **2. Build executable:**
 ```bash
@@ -139,6 +146,7 @@ pyinstaller --onefile config_gen.py # → dist/config_gen.exe  (admin only)
 
 ## Catatan
 
-- `send-attlog` mengirim data sebagai `text/plain` format `PIN\tDateTime` per baris, dengan query params `?SN=<serial>&table=ATTLOG`.
+- `send-attlog` mengirim data sebagai `text/plain` format `PIN\tDateTime` per baris, dengan query params `?SN=<serial>&table=ATTLOG`. Setelah server merespons sukses, ATTLOG di mesin **otomatis dihapus** (`ClearData`).
 - Jika server mengembalikan header `X-RateLimit-Remaining`, skrip otomatis menunggu 60 detik saat kuota habis dan memberi peringatan jika tersisa ≤5.
-- Referensi lengkap SOAP API ZKTeco: [`docs/manual-soap.md`](docs/manual-soap.md).
+- `set-time` dan `sync-time` mengambil waktu resmi dari NTP server (`NTP_SERVER`). Jika port UDP 123 diblokir firewall, otomatis fallback ke [worldtimeapi.org](http://worldtimeapi.org).
+- Referensi lengkap SOAP API: [`docs/manual-soap.md`](docs/manual-soap.md).

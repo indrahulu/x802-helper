@@ -14,12 +14,14 @@ dist/
 build/
 *.egg-info/
 *.egg
+*.spec
 
 # Environment variables
 .env
 
 # Encrypted config (per-office, tidak masuk repo)
 config.enc
+config.enc.*
 
 # Modul enkripsi berisi kunci rahasia (tidak masuk repo)
 # Gunakan config_crypto.example.py sebagai template
@@ -32,3 +34,6 @@ config_crypto.py
 # OS
 .DS_Store
 Thumbs.db
+
+log.txt
+ip-address.txt

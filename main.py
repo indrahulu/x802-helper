@@ -9,7 +9,7 @@ from logging.handlers import RotatingFileHandler
 from config_crypto import load_config
 from time_source import get_authoritative_time
 
-from soap.operations import get_all_users, set_machine_time, get_machine_time, get_user_template, get_user_info, get_att_log
+from soap.operations import get_all_users, set_machine_time, get_machine_time, get_user_template, get_user_info, get_att_log, clear_att_log
 
 
 _logger = logging.getLogger("x802")
@@ -397,6 +397,20 @@ def send_att_log(config: dict, session=None, debug: bool = False) -> None:
         print(f"Response: {response.text}")
 
     _handle_rate_limit(response, debug=debug)
+
+    if response.ok:
+        print("ATTLOG berhasil dikirim. Menghapus ATTLOG di mesin ...")
+        try:
+            cleared = clear_att_log(config["url"], config["com_key"], debug=debug)
+            if cleared:
+                print("ATTLOG di mesin berhasil dihapus.")
+                _logger.info("send-attlog: ATTLOG di mesin berhasil dihapus setelah pengiriman.")
+            else:
+                print("PERINGATAN: ATTLOG terkirim, tapi gagal menghapus ATTLOG di mesin.")
+                _logger.warning("send-attlog: gagal menghapus ATTLOG di mesin setelah pengiriman sukses.")
+        except Exception as e:
+            print(f"PERINGATAN: ATTLOG terkirim, tapi terjadi error saat menghapus ATTLOG di mesin.\n  {e}")
+            _logger.warning("send-attlog: error saat menghapus ATTLOG di mesin: %s", e)
 
 
 def cmd_send_attlog(config: dict, debug: bool = False) -> None:

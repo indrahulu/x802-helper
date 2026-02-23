@@ -34,6 +34,14 @@ def _parse_rows(response_element: ET.Element, fields: list[str]) -> list[dict]:
     return results
 
 
+def _mask_password(record: dict) -> dict:
+    """Mask password field dengan karakter asterisk sesuai panjang password."""
+    if "Password" in record and record["Password"]:
+        password_length = len(record["Password"])
+        record["Password"] = "*" * password_length
+    return record
+
+
 # ── USER OPERATIONS ────────────────────────────────────────────────────────────
 
 def get_user_info(url: str, com_key: str, pin: str, debug: bool = False) -> dict | None:
@@ -47,7 +55,7 @@ def get_user_info(url: str, com_key: str, pin: str, debug: bool = False) -> dict
         debug: Jika True, cetak raw XML response ke stdout
 
     Returns:
-        Dict berisi PIN, Name, Password, Group, Privilege, Card, PIN2, TZ1, TZ2, TZ3;
+        Dict berisi PIN, Name, Password (disamarkan dengan *), Group, Privilege, Card, PIN2, TZ1, TZ2, TZ3;
         atau None jika pengguna tidak ditemukan.
     """
     body_xml = (
@@ -61,7 +69,9 @@ def get_user_info(url: str, com_key: str, pin: str, debug: bool = False) -> dict
 
     response = send_request(url, body_xml, debug=debug)
     rows = _parse_rows(response, USER_FIELDS)
-    return rows[0] if rows else None
+    if rows:
+        return _mask_password(rows[0])
+    return None
 
 
 def get_all_users(url: str, com_key: str, debug: bool = False) -> list[dict]:
@@ -74,7 +84,7 @@ def get_all_users(url: str, com_key: str, debug: bool = False) -> list[dict]:
         debug: Jika True, cetak raw XML response ke stdout
 
     Returns:
-        List of dict, masing-masing berisi: PIN, Name, Password, Group,
+        List of dict, masing-masing berisi: PIN, Name, Password (disamarkan dengan *), Group,
         Privilege, Card, PIN2, TZ1, TZ2, TZ3
     """
     body_xml = f"""<GetAllUserInfo>
@@ -82,7 +92,8 @@ def get_all_users(url: str, com_key: str, debug: bool = False) -> list[dict]:
   </GetAllUserInfo>"""
 
     response = send_request(url, body_xml, debug=debug)
-    return _parse_rows(response, USER_FIELDS)
+    rows = _parse_rows(response, USER_FIELDS)
+    return [_mask_password(row) for row in rows]
 
 
 def get_user_template(url: str, com_key: str, pin: str, finger_id: str | None = None, debug: bool = False) -> list[dict]:
@@ -206,3 +217,32 @@ def get_att_log(url: str, com_key: str, pin: str = "All", debug: bool = False) -
 
     response = send_request(url, body_xml, debug=debug)
     return _parse_rows(response, ATTLOG_FIELDS)
+
+
+def clear_att_log(url: str, com_key: str, debug: bool = False) -> bool:
+    """
+    Hapus semua log absensi dari mesin (SOAP: ClearData Value=1).
+
+    Fungsi ini hanya untuk keperluan internal — tidak didaftarkan sebagai
+    subcommand CLI maupun pilihan menu interaktif.
+
+    Args:
+        url: URL endpoint SOAP mesin
+        com_key: Communication password mesin
+        debug: Jika True, cetak raw XML response ke stdout
+
+    Returns:
+        True jika mesin melaporkan sukses, False jika gagal.
+    """
+    body_xml = (
+        f'<ClearData>'
+        f'<ArgComKey xsi:type="xsd:integer">{com_key}</ArgComKey>'
+        f'<Arg>'
+        f'<Value xsi:type="xsd:integer">1</Value>'
+        f'</Arg>'
+        f'</ClearData>'
+    )
+
+    response = send_request(url, body_xml, debug=debug)
+    result_elem = response.find(".//Result")
+    return result_elem is not None and result_elem.text in ("1", "Succeed!")
