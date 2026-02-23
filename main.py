@@ -1,33 +1,115 @@
 import argparse
+import ipaddress
+import logging
 import os
 import sys
+import time
+from logging.handlers import RotatingFileHandler
 
-from dotenv import load_dotenv
+from config_crypto import load_config
+from time_source import get_authoritative_time
 
-from soap.operations import get_all_users, set_date, get_date, get_user_template, get_user_info, get_att_log
-
-load_dotenv()
+from soap.operations import get_all_users, set_machine_time, get_machine_time, get_user_template, get_user_info, get_att_log
 
 
-def get_config() -> dict:
-    """Baca konfigurasi mesin dari environment variables."""
-    url = os.getenv("MACHINE_URL")
-    com_key = os.getenv("MACHINE_COMKEY", "0")
-    pin = os.getenv("MACHINE_PIN", "1")
+_logger = logging.getLogger("x802")
 
-    if not url:
-        print("ERROR: MACHINE_URL belum diatur. Salin .env.example ke .env dan isi nilainya.")
+
+def _setup_logger() -> None:
+    """Pasang RotatingFileHandler ke root logger 'x802'. Dipanggil sekali di main()."""
+    log_path = os.path.join(_get_base_dir(), "log.txt")
+    handler = RotatingFileHandler(log_path, maxBytes=512 * 1024, backupCount=3, encoding="utf-8")
+    handler.setLevel(logging.ERROR)
+    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    logging.getLogger("x802").setLevel(logging.ERROR)
+    logging.getLogger("x802").addHandler(handler)
+
+
+def _get_base_dir() -> str:
+    """Return direktori tempat exe (frozen) atau script (dev) berada."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _read_ip_from_file() -> str | None:
+    """
+    Cek apakah ada file ip-address.txt di direktori aplikasi.
+    Jika ada dan berisi IP valid, return IP tersebut.
+    Jika tidak ada atau tidak valid, return None.
+    """
+    path = os.path.join(_get_base_dir(), "ip-address.txt")
+    if not os.path.isfile(path):
+        return None
+
+    content = open(path, encoding="utf-8").read().strip()
+    if not content:
+        print("[Peringatan] ip-address.txt kosong, diabaikan.")
+        return None
+
+    # Tolak jika lebih dari satu baris berisi konten
+    lines = [ln.strip() for ln in content.splitlines() if ln.strip()]
+    if len(lines) != 1:
+        print("[Peringatan] ip-address.txt harus berisi tepat 1 IP address, diabaikan.")
+        return None
+
+    try:
+        ipaddress.ip_address(lines[0])
+        return lines[0]
+    except ValueError:
+        print(f"[Peringatan] ip-address.txt berisi nilai tidak valid: '{lines[0]}', diabaikan.")
+        return None
+
+
+def load_machine_config() -> dict:
+    """Baca konfigurasi mesin dari environment variables, dengan override dari ip-address.txt."""
+    ip = os.getenv("MACHINE_IP")
+    com_key = os.getenv("MACHINE_COMKEY")
+
+    if not ip:
+        _logger.error("MACHINE_IP belum diatur di file config.enc.")
+        print("ERROR: MACHINE_IP belum diatur di file config.enc.")
+        sys.exit(1)
+    if not com_key:
+        _logger.error("MACHINE_COMKEY belum diatur di file config.enc.")
+        print("ERROR: MACHINE_COMKEY belum diatur di file config.enc.")
         sys.exit(1)
 
-    return {"url": url, "com_key": com_key, "pin": pin}
+    override = _read_ip_from_file()
+    if override:
+        ip = override
+
+    ntp_server = os.getenv("NTP_SERVER", "pool.ntp.org")
+    timezone = os.getenv("TIMEZONE", "Asia/Jakarta")
+
+    url = f"http://{ip}/iWsService"
+    return {"url": url, "ip": ip, "com_key": com_key, "ntp_server": ntp_server, "timezone": timezone}
+
+
+def check_machine_connectivity(config: dict) -> bool:
+    """Cek apakah mesin bisa dihubungi dengan mengambil waktu mesinnya."""
+    print(f"Mengecek koneksi ke mesin...")
+    try:
+        result = get_machine_time(config["url"], config["com_key"])
+        if result:
+            print(f"Jam mesin saat ini: {result.get('Date', '')} {result.get('Time', '')}")
+        return True
+    except Exception as e:
+        _logger.error("Mesin tidak dapat dihubungi di %s: %s", config["ip"], e)
+        print(
+            f"ERROR: Mesin tidak dapat dihubungi.\n"
+            "Pastikan mesin menyala dan terhubung ke jaringan."
+        )
+        return False
 
 
 def cmd_get_users(config: dict, debug: bool = False) -> None:
     """Subcommand: ambil semua data pengguna dari mesin."""
-    print(f"Menghubungi mesin di {config['url']} ...")
+    print(f"Menghubungi mesin di {config['ip']} ...")
     try:
         users = get_all_users(config["url"], config["com_key"], debug=debug)
     except Exception as e:
+        _logger.error("Gagal mengambil data pengguna dari %s: %s", config["ip"], e)
         print(f"ERROR: Gagal mengambil data pengguna.\n  {e}")
         sys.exit(1)
 
@@ -74,10 +156,11 @@ def cmd_get_users(config: dict, debug: bool = False) -> None:
 
 def cmd_get_time(config: dict, debug: bool = False) -> None:
     """Subcommand: ambil waktu saat ini dari mesin."""
-    print(f"Mengambil waktu dari mesin di {config['url']} ...")
+    print(f"Mengambil waktu dari mesin di {config['ip']} ...")
     try:
-        result = get_date(config["url"], config["com_key"], debug=debug)
+        result = get_machine_time(config["url"], config["com_key"], debug=debug)
     except Exception as e:
+        _logger.error("Gagal mengambil waktu mesin dari %s: %s", config["ip"], e)
         print(f"ERROR: Gagal mengambil waktu mesin.\n  {e}")
         sys.exit(1)
 
@@ -89,64 +172,70 @@ def cmd_get_time(config: dict, debug: bool = False) -> None:
     print(f"Time : {result.get('Time', '')}")
 
 
-def cmd_set_time(config: dict, dt_str: str, debug: bool = False) -> None:
-    """Subcommand: atur waktu mesin ke waktu yang ditentukan."""
-    from datetime import datetime
+def cmd_set_time(config: dict, debug: bool = False) -> None:
+    """Subcommand: atur waktu mesin menggunakan waktu resmi dari NTP server."""
+    print(f"Mengambil waktu resmi dari NTP server '{config['ntp_server']}' ...")
     try:
-        now = datetime.strptime(dt_str, "%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        print(f"ERROR: Format waktu tidak valid: '{dt_str}'")
-        print("       Gunakan format: YYYY-MM-DD HH:MM:SS  (contoh: 2026-02-20 17:00:00)")
+        now = get_authoritative_time(config["ntp_server"], config["timezone"])
+    except RuntimeError as e:
+        _logger.error("set-time: gagal mengambil waktu resmi: %s", e)
+        print(f"ERROR: {e}")
         sys.exit(1)
 
-    print(f"Mengatur waktu mesin di {config['url']} ke {now.strftime('%Y-%m-%d %H:%M:%S')} ...")
+    print(f"Mengatur waktu mesin di {config['ip']} ke {now.strftime('%Y-%m-%d %H:%M:%S')} ...")
     try:
-        success = set_date(config["url"], config["com_key"], now, debug=debug)
+        success = set_machine_time(config["url"], config["com_key"], now, debug=debug)
     except Exception as e:
+        _logger.error("set-time: gagal mengirim SetDate ke %s: %s", config["ip"], e)
         print(f"ERROR: Gagal mengatur waktu mesin.\n  {e}")
         sys.exit(1)
 
     if success:
         print("Waktu berhasil diatur.")
     else:
+        _logger.error("set-time: mesin %s mengembalikan respons bukan 'Succeed!'.", config["ip"])
         print("Gagal: mesin mengembalikan respons bukan 'Succeed!'.")
         sys.exit(1)
 
 
-def cmd_sync_time(config: dict, dt_str: str | None = None, debug: bool = False) -> None:
-    """Subcommand: sinkronisasi waktu mesin dengan waktu yang diberikan atau waktu lokal."""
-    from datetime import datetime
-    if dt_str:
-        try:
-            now = datetime.strptime(dt_str, "%Y-%m-%d %H:%M:%S")
-        except ValueError:
-            print(f"ERROR: Format waktu tidak valid: '{dt_str}'")
-            print("       Gunakan format: YYYY-MM-DD HH:MM:SS  (contoh: 2026-02-20 17:00:00)")
-            sys.exit(1)
-    else:
-        now = datetime.now()
-
-    print(f"Menyinkronisasi waktu mesin di {config['url']} ...")
-    print(f"Waktu yang dikirim: {now.strftime('%Y-%m-%d %H:%M:%S')}")
+def cmd_sync_time(config: dict, debug: bool = False, silent: bool = False) -> None:
+    """Subcommand: sinkronisasi waktu mesin menggunakan waktu resmi dari NTP server."""
     try:
-        success = set_date(config["url"], config["com_key"], now, debug=debug)
+        now = get_authoritative_time(config["ntp_server"], config["timezone"])
+    except RuntimeError as e:
+        _logger.error("sync-time: gagal mengambil waktu resmi: %s", e)
+        if not silent:
+            print(f"ERROR: {e}")
+        sys.exit(1)
+
+    if not silent:
+        print(f"Menyinkronisasi waktu mesin di {config['ip']} ...")
+        print(f"Waktu dari NTP ('{config['ntp_server']}'): {now.strftime('%Y-%m-%d %H:%M:%S')}")
+    try:
+        success = set_machine_time(config["url"], config["com_key"], now, debug=debug)
     except Exception as e:
-        print(f"ERROR: Gagal menyinkronisasi waktu.\n  {e}")
+        _logger.error("sync-time: gagal mengirim SetDate ke %s: %s", config["ip"], e)
+        if not silent:
+            print(f"ERROR: Gagal menyinkronisasi waktu.\n  {e}")
         sys.exit(1)
 
     if success:
-        print("Waktu berhasil disinkronisasi.")
+        if not silent:
+            print("Waktu berhasil disinkronisasi.")
     else:
-        print("Gagal: mesin mengembalikan respons bukan 'Succeed!'.")
+        _logger.error("sync-time: mesin %s mengembalikan respons bukan 'Succeed!'.", config["ip"])
+        if not silent:
+            print("Gagal: mesin mengembalikan respons bukan 'Succeed!'.")
         sys.exit(1)
 
 
 def cmd_get_user(config: dict, pin: str, debug: bool = False) -> None:
     """Subcommand: ambil informasi seorang pengguna dari mesin berdasarkan PIN."""
-    print(f"Mencari pengguna dengan PIN='{pin}' dari {config['url']} ...")
+    print(f"Mencari pengguna dengan PIN='{pin}' dari {config['ip']} ...")
     try:
         result = get_user_info(config["url"], config["com_key"], pin, debug=debug)
     except Exception as e:
+        _logger.error("Gagal mengambil info pengguna PIN=%s dari %s: %s", pin, config["ip"], e)
         print(f"ERROR: Gagal mengambil informasi pengguna.\n  {e}")
         sys.exit(1)
 
@@ -169,10 +258,11 @@ def cmd_get_user(config: dict, pin: str, debug: bool = False) -> None:
 def cmd_get_attlog(config: dict, pin: str, debug: bool = False) -> None:
     """Subcommand: ambil log absensi dari mesin."""
     label = f"PIN={pin}" if pin.upper() != "ALL" else "semua pengguna"
-    print(f"Mengambil log absensi ({label}) dari {config['url']} ...")
+    print(f"Mengambil log absensi ({label}) dari {config['ip']} ...")
     try:
         records = get_att_log(config["url"], config["com_key"], pin, debug=debug)
     except Exception as e:
+        _logger.error("Gagal mengambil attlog dari %s: %s", config["ip"], e)
         print(f"ERROR: Gagal mengambil log absensi.\n  {e}")
         sys.exit(1)
 
@@ -205,7 +295,7 @@ def cmd_get_attlog(config: dict, pin: str, debug: bool = False) -> None:
     print("-" * len(header))
 
 
-def read_att_log(config: dict, pin: str = "All", debug: bool = False) -> str:
+def _fetch_attlog_payload(config: dict, pin: str = "All", debug: bool = False) -> str:
     """Ambil ATTLOG dari mesin via SOAP dan kembalikan sebagai formatted string."""
     records = get_att_log(config["url"], config["com_key"], pin, debug=debug)
     if not records:
@@ -247,14 +337,16 @@ def send_att_log(config: dict, session=None, debug: bool = False) -> None:
     serial_number = os.getenv("SERIAL_NUMBER")
 
     if not target_url:
-        print("ERROR: TARGET_URL belum diatur di file .env.")
+        _logger.error("send-attlog: TARGET_URL belum diatur di file config.enc.")
+        print("ERROR: TARGET_URL belum diatur di file config.enc.")
         sys.exit(1)
     if not serial_number:
-        print("ERROR: SERIAL_NUMBER belum diatur di file .env.")
+        _logger.error("send-attlog: SERIAL_NUMBER belum diatur di file config.enc.")
+        print("ERROR: SERIAL_NUMBER belum diatur di file config.enc.")
         sys.exit(1)
 
     print("Mengambil ATTLOG dari mesin ...")
-    payload = read_att_log(config, debug=debug)
+    payload = _fetch_attlog_payload(config, debug=debug)
     if not payload:
         print("Tidak ada data ATTLOG untuk dikirim.")
         return
@@ -285,7 +377,12 @@ def send_att_log(config: dict, session=None, debug: bool = False) -> None:
 
     if session is None:
         session = requests.Session()
-    response = session.send(prepared)
+    try:
+        response = session.send(prepared)
+    except Exception as e:
+        _logger.error("send-attlog: gagal mengirim HTTP POST ke %s: %s", target_url, e)
+        print(f"ERROR: Gagal mengirim data ke server target.\n  {e}")
+        sys.exit(1)
 
     if debug:
         print("--- RAW RESPONSE ---")
@@ -304,18 +401,83 @@ def send_att_log(config: dict, session=None, debug: bool = False) -> None:
 
 def cmd_send_attlog(config: dict, debug: bool = False) -> None:
     """Subcommand: kirim ATTLOG ke server target."""
+    if not check_machine_connectivity(config):
+        return
     import requests
     session = requests.Session()
     send_att_log(config, session=session, debug=debug)
 
 
+def _now_str() -> str:
+    from datetime import datetime
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def cmd_sync_time_loop(config: dict) -> None:
+    """Loop sinkronisasi waktu mesin secara berkala sampai Ctrl+C ditekan."""
+    raw = os.getenv("TIME_SYNC_INTERVAL", "10")
+    try:
+        interval = int(raw)
+        if interval <= 0:
+            raise ValueError
+    except ValueError:
+        print(f"[Peringatan] TIME_SYNC_INTERVAL='{raw}' tidak valid, menggunakan 10 detik.")
+        interval = 10
+
+    if not check_machine_connectivity(config):
+        return
+
+    print(f"\nMemulai sinkronisasi jam. Interval: {interval} detik.")
+    print("Tekan Ctrl+C untuk berhenti.")
+    print()
+    try:
+        while True:
+            try:
+                cmd_sync_time(config, silent=True)
+                print(".", end="", flush=True)
+            except SystemExit:
+                print("x", end="", flush=True)
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        print("\nSinkronisasi dihentikan.")
+
+
+def cmd_update_ip(config: dict) -> None:
+    """Menu interaktif: ganti IP mesin dan simpan ke ip-address.txt."""
+    current_ip = config["ip"]
+    ip_file = os.path.join(_get_base_dir(), "ip-address.txt")
+    source = "ip-address.txt" if os.path.isfile(ip_file) else "config.enc"
+
+    print(f"IP mesin saat ini : {current_ip}  (dari {source})")
+    print("Masukkan IP address baru, atau kosongkan untuk batal.")
+
+    while True:
+        raw = input("IP baru: ").strip()
+        if not raw:
+            print("Dibatalkan.")
+            return
+        try:
+            ipaddress.ip_address(raw)
+            break
+        except ValueError:
+            print(f"  '{raw}' bukan IP address yang valid, coba lagi.")
+
+    with open(ip_file, "w", encoding="utf-8") as f:
+        f.write(raw + "\n")
+
+    config["url"] = f"http://{raw}/iWsService"
+    config["ip"] = raw
+    print(f"IP berhasil diganti ke {raw}. Tersimpan di ip-address.txt.")
+
+
 def cmd_get_template(config: dict, pin: str, finger_id: str | None, debug: bool = False) -> None:
     """Subcommand: ambil fingerprint template seorang pengguna dari mesin."""
     label = finger_id if finger_id is not None else "ALL"
-    print(f"Mengambil fingerprint template PIN={pin} FingerID={label} dari {config['url']} ...")
+    print(f"Mengambil fingerprint template PIN={pin} FingerID={label} dari {config['ip']} ...")
     try:
         results = get_user_template(config["url"], config["com_key"], pin, finger_id, debug=debug)
     except Exception as e:
+        _logger.error("Gagal mengambil fingerprint template PIN=%s dari %s: %s", pin, config["ip"], e)
         print(f"ERROR: Gagal mengambil fingerprint template.\n  {e}")
         sys.exit(1)
 
@@ -333,7 +495,63 @@ def cmd_get_template(config: dict, pin: str, finger_id: str | None, debug: bool 
             print("-" * 40)
 
 
+def interactive_menu() -> None:
+    """Mode interaktif: tampilkan menu utama dan tangani pilihan user."""
+    config = load_machine_config()
+
+    nama_opd = os.getenv("NAMA_OPD", "(tidak diatur)")
+
+    print()
+    print("=" * 50)
+    print("Pemko Gunungsitoli — Pengelola Mesin Absensi")
+    print("=" * 50)
+    print(f"Perangkat Daerah: {nama_opd}")
+    print()
+
+    try:
+        while True:
+            print("Menu Utama:")
+            print("  1. Perbaiki jam mesin")
+            print("  2. Kirim data presensi")
+            print("  3. Ganti IP mesin")
+            print("  4. Keluar")
+            print()
+            print("Menu 1 dan 2 harus terkoneksi ke mesin absensi dan terkoneksi ke internet!")
+            print()
+            pilihan = input("Pilih [1/2/3/4]: ").strip()
+
+            if pilihan == "1":
+                print()
+                cmd_sync_time_loop(config)
+                print()
+            elif pilihan == "2":
+                print()
+                cmd_send_attlog(config)
+                print()
+            elif pilihan == "3":
+                print()
+                cmd_update_ip(config)
+                print()
+            elif pilihan == "4":
+                print()
+                print("Sampai jumpa.")
+                print()
+                sys.exit(0)
+            else:
+                print("Pilihan tidak valid, coba lagi.\n")
+    except KeyboardInterrupt:
+        print("\nKeluar.")
+        sys.exit(0)
+
+
 def main():
+    load_config()
+    _setup_logger()
+
+    if not sys.argv[1:]:
+        interactive_menu()
+        return
+
     parser = argparse.ArgumentParser(
         prog="x802-helper",
         description="CLI untuk berkomunikasi dengan mesin absensi via SOAP.",
@@ -349,22 +567,11 @@ def main():
     p_get_time.add_argument("--debug", action="store_true", help="Tampilkan raw XML response dari mesin.")
 
     # Subcommand: set-time
-    p_set_time = subparsers.add_parser("set-time", help="Atur waktu mesin ke waktu yang ditentukan.")
-    p_set_time.add_argument(
-        "--datetime",
-        metavar="'YYYY-MM-DD HH:MM:SS'",
-        required=True,
-        help="Waktu yang akan disetel.",
-    )
+    p_set_time = subparsers.add_parser("set-time", help="Atur waktu mesin menggunakan waktu resmi dari NTP server.")
     p_set_time.add_argument("--debug", action="store_true", help="Tampilkan raw XML response dari mesin.")
 
     # Subcommand: sync-time
-    p_sync = subparsers.add_parser("sync-time", help="Sinkronisasi waktu mesin dengan waktu lokal sekarang.")
-    p_sync.add_argument(
-        "--datetime",
-        metavar="'YYYY-MM-DD HH:MM:SS'",
-        help="Waktu yang akan disetel (opsional). Jika tidak diisi, gunakan waktu PC lokal.",
-    )
+    p_sync = subparsers.add_parser("sync-time", help="Sinkronisasi waktu mesin dengan waktu resmi dari NTP server.")
     p_sync.add_argument("--debug", action="store_true", help="Tampilkan raw XML response dari mesin.")
 
     # Subcommand: get-user
@@ -388,7 +595,7 @@ def main():
     p_tpl.add_argument("--debug", action="store_true", help="Tampilkan raw XML response dari mesin.")
 
     args = parser.parse_args()
-    config = get_config()
+    config = load_machine_config()
 
     if args.command == "get-users":
         cmd_get_users(config, debug=args.debug)
@@ -397,9 +604,9 @@ def main():
     elif args.command == "get-time":
         cmd_get_time(config, debug=args.debug)
     elif args.command == "set-time":
-        cmd_set_time(config, args.datetime, debug=args.debug)
+        cmd_set_time(config, debug=args.debug)
     elif args.command == "sync-time":
-        cmd_sync_time(config, getattr(args, "datetime", None), debug=args.debug)
+        cmd_sync_time(config, debug=args.debug)
     elif args.command == "get-attlog":
         cmd_get_attlog(config, args.pin, debug=args.debug)
     elif args.command == "send-attlog":

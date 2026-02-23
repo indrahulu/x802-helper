@@ -16,8 +16,10 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from soap.client import send_request
 
-# Field yang dikembalikan untuk data user
-USER_FIELDS = ["PIN", "Name", "Password", "Group", "Privilege", "Card", "PIN2", "TZ1", "TZ2", "TZ3"]
+# Field yang dikembalikan untuk berbagai tipe data
+USER_FIELDS     = ["PIN", "Name", "Password", "Group", "Privilege", "Card", "PIN2", "TZ1", "TZ2", "TZ3"]
+ATTLOG_FIELDS   = ["PIN", "DateTime", "Verified", "Status", "WorkCode"]
+TEMPLATE_FIELDS = ["PIN", "FingerID", "Size", "Valid", "Template"]
 
 
 def _parse_rows(response_element: ET.Element, fields: list[str]) -> list[dict]:
@@ -32,9 +34,11 @@ def _parse_rows(response_element: ET.Element, fields: list[str]) -> list[dict]:
     return results
 
 
+# ── USER OPERATIONS ────────────────────────────────────────────────────────────
+
 def get_user_info(url: str, com_key: str, pin: str, debug: bool = False) -> dict | None:
     """
-    Ambil informasi seorang pengguna berdasarkan PIN (GetUserInfo).
+    Ambil informasi seorang pengguna berdasarkan PIN (SOAP: GetUserInfo).
 
     Args:
         url: URL endpoint SOAP mesin
@@ -62,7 +66,7 @@ def get_user_info(url: str, com_key: str, pin: str, debug: bool = False) -> dict
 
 def get_all_users(url: str, com_key: str, debug: bool = False) -> list[dict]:
     """
-    Ambil semua data pengguna dari mesin absensi (GetAllUserInfo).
+    Ambil semua data pengguna dari mesin absensi (SOAP: GetAllUserInfo).
 
     Args:
         url: URL endpoint SOAP mesin
@@ -81,9 +85,69 @@ def get_all_users(url: str, com_key: str, debug: bool = False) -> list[dict]:
     return _parse_rows(response, USER_FIELDS)
 
 
-def set_date(url: str, com_key: str, dt: datetime | None = None, debug: bool = False) -> bool:
+def get_user_template(url: str, com_key: str, pin: str, finger_id: str | None = None, debug: bool = False) -> list[dict]:
     """
-    Sinkronisasi waktu mesin absensi dengan waktu yang diberikan (SetDate).
+    Ambil fingerprint template milik seorang pengguna (SOAP: GetUserTemplate).
+
+    Args:
+        url: URL endpoint SOAP mesin
+        com_key: Communication password mesin
+        pin: User ID (nomor registrasi pengguna)
+        finger_id: Nomor jari (0-9), atau None untuk mengambil semua jari (FingerID=ALL)
+        debug: Jika True, cetak raw XML response ke stdout
+
+    Returns:
+        List of dict, masing-masing berisi PIN, FingerID, Size, Valid, Template.
+        List kosong jika data tidak ditemukan.
+    """
+    if finger_id is None:
+        finger_id_xml = '<FingerID>ALL</FingerID>'
+    else:
+        finger_id_xml = f'<FingerID xsi:type="xsd:integer">{finger_id}</FingerID>'
+
+    body_xml = (
+        f'<GetUserTemplate>'
+        f'<ArgComKey xsi:type="xsd:integer">{com_key}</ArgComKey>'
+        f'<Arg>'
+        f'<PIN xsi:type="xsd:integer">{pin}</PIN>'
+        f'{finger_id_xml}'
+        f'</Arg>'
+        f'</GetUserTemplate>'
+    )
+
+    response = send_request(url, body_xml, debug=debug)
+    return _parse_rows(response, TEMPLATE_FIELDS)
+
+
+# ── TIME OPERATIONS ────────────────────────────────────────────────────────────
+
+def get_machine_time(url: str, com_key: str, debug: bool = False) -> dict | None:
+    """
+    Ambil waktu saat ini dari mesin absensi (SOAP: GetDate).
+
+    Args:
+        url: URL endpoint SOAP mesin
+        com_key: Communication password mesin
+        debug: Jika True, cetak raw XML response ke stdout
+
+    Returns:
+        Dict berisi Date (YYYY-MM-DD) dan Time (HH:MM:SS);
+        atau None jika gagal.
+    """
+    body_xml = (
+        f'<GetDate>'
+        f'<ArgComKey xsi:type="xsd:integer">{com_key}</ArgComKey>'
+        f'</GetDate>'
+    )
+
+    response = send_request(url, body_xml, debug=debug)
+    rows = _parse_rows(response, ["Date", "Time"])
+    return rows[0] if rows else None
+
+
+def set_machine_time(url: str, com_key: str, dt: datetime | None = None, debug: bool = False) -> bool:
+    """
+    Sinkronisasi waktu mesin absensi dengan waktu yang diberikan (SOAP: SetDate).
 
     Args:
         url: URL endpoint SOAP mesin
@@ -115,37 +179,11 @@ def set_date(url: str, com_key: str, dt: datetime | None = None, debug: bool = F
     return result_elem is not None and result_elem.text in ("1", "Succeed!")
 
 
-def get_date(url: str, com_key: str, debug: bool = False) -> dict | None:
-    """
-    Ambil waktu saat ini dari mesin absensi (GetDate).
-
-    Args:
-        url: URL endpoint SOAP mesin
-        com_key: Communication password mesin
-        debug: Jika True, cetak raw XML response ke stdout
-
-    Returns:
-        Dict berisi Date (YYYY-MM-DD) dan Time (HH:MM:SS);
-        atau None jika gagal.
-    """
-    body_xml = (
-        f'<GetDate>'
-        f'<ArgComKey xsi:type="xsd:integer">{com_key}</ArgComKey>'
-        f'</GetDate>'
-    )
-
-    response = send_request(url, body_xml, debug=debug)
-    rows = _parse_rows(response, ["Date", "Time"])
-    return rows[0] if rows else None
-
-
-# Field yang dikembalikan untuk data log absensi
-ATTLOG_FIELDS = ["PIN", "DateTime", "Verified", "Status", "WorkCode"]
-
+# ── ATTENDANCE LOG OPERATIONS ──────────────────────────────────────────────────
 
 def get_att_log(url: str, com_key: str, pin: str = "All", debug: bool = False) -> list[dict]:
     """
-    Ambil log absensi dari mesin (GetAttLog).
+    Ambil log absensi dari mesin (SOAP: GetAttLog).
 
     Args:
         url: URL endpoint SOAP mesin
@@ -168,41 +206,3 @@ def get_att_log(url: str, com_key: str, pin: str = "All", debug: bool = False) -
 
     response = send_request(url, body_xml, debug=debug)
     return _parse_rows(response, ATTLOG_FIELDS)
-
-
-# Field yang dikembalikan untuk data fingerprint template
-TEMPLATE_FIELDS = ["PIN", "FingerID", "Size", "Valid", "Template"]
-
-
-def get_user_template(url: str, com_key: str, pin: str, finger_id: str | None = None, debug: bool = False) -> list[dict]:
-    """
-    Ambil fingerprint template milik seorang pengguna (GetUserTemplate).
-
-    Args:
-        url: URL endpoint SOAP mesin
-        com_key: Communication password mesin
-        pin: User ID (nomor registrasi pengguna)
-        finger_id: Nomor jari (0-9), atau None untuk mengambil semua jari (FingerID=ALL)
-        debug: Jika True, cetak raw XML response ke stdout
-
-    Returns:
-        List of dict, masing-masing berisi PIN, FingerID, Size, Valid, Template.
-        List kosong jika data tidak ditemukan.
-    """
-    if finger_id is None:
-        finger_id_xml = '<FingerID>ALL</FingerID>'
-    else:
-        finger_id_xml = f'<FingerID xsi:type="xsd:integer">{finger_id}</FingerID>'
-
-    body_xml = (
-        f'<GetUserTemplate>'
-        f'<ArgComKey xsi:type="xsd:integer">{com_key}</ArgComKey>'
-        f'<Arg>'
-        f'<PIN xsi:type="xsd:integer">{pin}</PIN>'
-        f'{finger_id_xml}'
-        f'</Arg>'
-        f'</GetUserTemplate>'
-    )
-
-    response = send_request(url, body_xml, debug=debug)
-    return _parse_rows(response, TEMPLATE_FIELDS)
