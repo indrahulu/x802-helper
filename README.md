@@ -23,6 +23,7 @@ Didistribusikan ke kantor sebagai `main.exe` + `config.enc`. Source code dan kun
 **1. Siapkan virtual env dan dependensi:**
 ```bash
 python -m venv .\venv
+.\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
