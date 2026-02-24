@@ -238,7 +238,7 @@ def clear_att_log(url: str, com_key: str, debug: bool = False) -> bool:
         f'<ClearData>'
         f'<ArgComKey xsi:type="xsd:integer">{com_key}</ArgComKey>'
         f'<Arg>'
-        f'<Value xsi:type="xsd:integer">1</Value>'
+        f'<Value xsi:type="xsd:integer">3</Value>'
         f'</Arg>'
         f'</ClearData>'
     )
